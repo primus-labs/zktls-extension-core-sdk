@@ -303,7 +303,8 @@ class PrimusExtCoreTLS {
       address: string;
       ext: {};
     } | undefined;
-    
+    let acquiredAttestationFlag = false;
+
     try {
       const signedAttRequest = JSON.parse(attestationParamsStr) as SignedAttRequest;
       // Validate parameters
@@ -317,6 +318,7 @@ class PrimusExtCoreTLS {
 
       // Set attestation flag
       this._isAttesting = true;
+      acquiredAttestationFlag = true;
 
       eventReportBaseParams = {
         source: "",
@@ -412,8 +414,11 @@ class PrimusExtCoreTLS {
         return Promise.reject(e)
       }
     } finally {
-      // Always clear the attestation flag when done
-      this._isAttesting = false;
+      // Only the call that acquired the flag may clear it; a rejected
+      // concurrent call must not disarm the in-flight call's guard.
+      if (acquiredAttestationFlag) {
+        this._isAttesting = false;
+      }
     }
   }
 
