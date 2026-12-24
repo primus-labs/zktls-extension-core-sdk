@@ -393,7 +393,9 @@ class PrimusExtCoreTLS {
           },
         })
         return Promise.reject(new ZkAttestationError(code, '', res))
-      } 
+      }
+      // Unexpected retcode / result shape: reject instead of resolving undefined.
+      return Promise.reject(new ZkAttestationError('99999', '', res))
     } catch (e: any) {
       if (e?.code === 'timeout' && eventReportBaseParams) {
         await eventReport({
