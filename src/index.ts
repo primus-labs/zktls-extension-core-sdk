@@ -337,8 +337,8 @@ class PrimusExtCoreTLS {
       }
       const attParams = assemblyParams(signedAttRequest, this.algoUrls);
       const getAttestationRes = await getAttestation(attParams);
-      if (getAttestationRes.retcode !== "0") {
-        const errorCode = getAttestationRes.retcode === '2' ? '00001' : '00000';
+      if (getAttestationRes?.retcode !== "0") {
+        const errorCode = getAttestationRes?.retcode === '2' ? '00001' : '00000';
         await eventReport({
           ...eventReportBaseParams,
           status: "FAILED",
@@ -350,28 +350,43 @@ class PrimusExtCoreTLS {
         return Promise.reject(new ZkAttestationError('00001'))
       }
       const res:any = await getAttestationResult(timeout);
-      const {retcode, content, details } = res
-      if (retcode === '0') {
+      const {retcode, content, details } = res ?? {}
+      if (retcode === '0' && content && typeof content === 'object' && !Array.isArray(content)) {
         const { balanceGreaterThanBaseValue, signature, encodedData, extraData} = content
         if (balanceGreaterThanBaseValue === 'true' && signature) {
+          // Parse before reporting SUCCESS: a malformed encodedData is an
+          // unexpected result shape (99999), not a successful attestation.
+          let attestation;
+          try {
+            if (typeof encodedData !== 'string' || encodedData.trim() === '') {
+              throw new Error('Invalid encodedData');
+            }
+            attestation = JSON.parse(encodedData);
+          } catch {
+            return Promise.reject(new ZkAttestationError('99999', '', res))
+          }
           await eventReport({
             ...eventReportBaseParams,
             status: "SUCCESS",
           })
-          return Promise.resolve(JSON.parse(encodedData))
+          return Promise.resolve(attestation)
         } else if (!signature || balanceGreaterThanBaseValue === 'false') {
-          let errorCode;
-          if (
-            extraData &&
-            JSON.parse(extraData) &&
-            ['-1200010', '-1002001', '-1002002', '-1002003', '-1002004', '-1002005'].includes(
-              JSON.parse(extraData).errorCode + ''
-            )
-          ) {
-            errorCode = JSON.parse(extraData).errorCode + '';
-          } else {
-            errorCode = '00104';
+          // extraData only refines the error code; a malformed value must
+          // not mask the 00104 rejection with a raw SyntaxError.
+          let extraErrorCode = '';
+          try {
+            const parsedExtraData = typeof extraData === 'string'
+              ? JSON.parse(extraData)
+              : extraData;
+            if (parsedExtraData?.errorCode != null) {
+              extraErrorCode = parsedExtraData.errorCode + '';
+            }
+          } catch {
+            extraErrorCode = '';
           }
+          const errorCode = ['-1200010', '-1002001', '-1002002', '-1002003', '-1002004', '-1002005'].includes(extraErrorCode)
+            ? extraErrorCode
+            : '00104';
           await eventReport({
             ...eventReportBaseParams,
             status: "FAILED",
@@ -383,17 +398,25 @@ class PrimusExtCoreTLS {
           return Promise.reject(new ZkAttestationError(errorCode as AttestationErrorCode, '', res))
         }
       } else if (retcode === '2') {
-        const { errlog: { code } } = details;
-        await eventReport({
-          ...eventReportBaseParams,
-          status: "FAILED",
-          detail: {
-            code,
-            desc: ""
-          },
-        })
-        return Promise.reject(new ZkAttestationError(code, '', res))
-      } 
+        const rawCode = details?.errlog?.code;
+        const code = rawCode != null && String(rawCode).trim() !== ''
+          ? String(rawCode)
+          : undefined;
+        if (code) {
+          await eventReport({
+            ...eventReportBaseParams,
+            status: "FAILED",
+            detail: {
+              code,
+              desc: ""
+            },
+          })
+          return Promise.reject(new ZkAttestationError(code as AttestationErrorCode, '', res))
+        }
+        // Missing/empty algorithm error code: fall through to 99999 below.
+      }
+      // Unexpected retcode / result shape: reject instead of resolving undefined.
+      return Promise.reject(new ZkAttestationError('99999', '', res))
     } catch (e: any) {
       if (e?.code === 'timeout' && eventReportBaseParams) {
         await eventReport({
