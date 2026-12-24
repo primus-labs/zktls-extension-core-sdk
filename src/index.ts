@@ -20,7 +20,10 @@ class PrimusExtCoreTLS {
   appId: string;
   appSecret?: string;
   algoUrls?: AlgorithmUrls;
-  private _isAttesting: boolean = false;
+  // Static: all instances share the single algorithm message channel, and
+  // results are not correlated to requests, so the guard must be global
+  // rather than per-instance.
+  private static _isAttesting: boolean = false;
 
   constructor() {
     this.appId = '';
@@ -303,20 +306,22 @@ class PrimusExtCoreTLS {
       address: string;
       ext: {};
     } | undefined;
-    
+    let acquiredAttestationFlag = false;
+
     try {
       const signedAttRequest = JSON.parse(attestationParamsStr) as SignedAttRequest;
       // Validate parameters
       this._validateAttestationParams(signedAttRequest, timeout);
 
        // Check if there's already an attestation in progress
-      if (this._isAttesting) {
+      if (PrimusExtCoreTLS._isAttesting) {
         const errorCode = '00003';
         return Promise.reject(new ZkAttestationError(errorCode))
       }
 
       // Set attestation flag
-      this._isAttesting = true;
+      PrimusExtCoreTLS._isAttesting = true;
+      acquiredAttestationFlag = true;
 
       eventReportBaseParams = {
         source: "",
@@ -412,8 +417,11 @@ class PrimusExtCoreTLS {
         return Promise.reject(e)
       }
     } finally {
-      // Always clear the attestation flag when done
-      this._isAttesting = false;
+      // Only the call that acquired the flag may clear it; a rejected
+      // concurrent call must not disarm the in-flight call's guard.
+      if (acquiredAttestationFlag) {
+        PrimusExtCoreTLS._isAttesting = false;
+      }
     }
   }
 
